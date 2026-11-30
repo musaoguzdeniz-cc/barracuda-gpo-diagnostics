@@ -8,14 +8,18 @@ namespace Barracuda;
 
 internal static class AppUi
 {
-    private sealed record Palette(string Name, int Base, int Primary, int Secondary, int Ink, int OnPrimary);
+    private sealed record Palette(string Name, int Base, int Primary, int Secondary, int Ink, int OnPrimary, bool Light = false);
 
     private static readonly Palette[] Themes =
     [
         new("Obsidian", 0x111217, 0xEF233C, 0xDFE5EB, 0xDFE5EB, 0x08090B),
         new("Royal Blue", 0x21232E, 0x105BFF, 0xFE8500, 0xF1F4FA, 0xFFFFFF),
-        new("Bubblegum", 0xF0F0F0, 0x105BFF, 0xFFC1CC, 0x202538, 0xFFFFFF),
+        new("Bubblegum", 0xF0F0F0, 0x105BFF, 0xFFC1CC, 0x202538, 0xFFFFFF, Light: true),
         new("Aqua Jade", 0x171F44, 0x74FFED, 0xFE81D1, 0xEAF0FF, 0x171F44),
+        new("Forest Green", 0x11231D, 0x72D69D, 0xF2C879, 0xE9F5EE, 0x102219),
+        new("Deep Purple", 0x21172E, 0xC7A3FF, 0xFFB18D, 0xF5EBFF, 0x251638),
+        new("Ivory", 0xFAF4E6, 0x805019, 0x296461, 0x34271C, 0xFFFFFF, Light: true),
+        new("High Contrast", 0x000000, 0xFFDF00, 0x77E5FF, 0xFFFFFF, 0x000000),
     ];
 
     public static DockPanel Layout(Window window, string title, string app, TextBlock status)
@@ -145,15 +149,20 @@ internal static class AppUi
 
     private static void Apply(Window window, Palette theme)
     {
-        var light = theme.Name == "Bubblegum";
+        var light = theme.Light;
         var panel = light ? 0xFFFFFF : Mix(theme.Base, theme.Ink, 7);
         var colors = new Dictionary<string, int>
         {
-            ["BBase"] = theme.Base, ["BPanel"] = panel, ["BField"] = Mix(panel, theme.Base, 35),
-            ["BInk"] = theme.Ink, ["BMuted"] = Mix(theme.Base, theme.Ink, 74),
+            ["BBase"] = theme.Base, ["BPanel"] = panel, ["BField"] = light ? 0xF7F8FA : Mix(theme.Base, theme.Ink, 4),
+            ["BInk"] = theme.Ink, ["BMuted"] = Mix(theme.Base, theme.Ink, 72),
             ["BLine"] = Mix(theme.Base, theme.Ink, 23), ["BAccent"] = theme.Primary,
             ["BOnAccent"] = theme.OnPrimary, ["BSelected"] = Mix(panel, theme.Primary, 19),
-            ["BAccentText"] = Mix(theme.Primary, theme.Ink, theme.Name == "Royal Blue" ? 40 : 15),
+            ["BAccentText"] = theme.Name switch
+            {
+                "Royal Blue" => Mix(theme.Primary, theme.Ink, 40),
+                "Obsidian" => Mix(theme.Primary, theme.Ink, 20),
+                _ => theme.Primary,
+            },
             ["BSecondary"] = light ? Mix(theme.Secondary, theme.Ink, 58) : theme.Secondary,
         };
         foreach (var (name, rgb) in colors)

@@ -10,7 +10,10 @@ internal enum RowKind { Setting, Gpo }
 
 internal sealed record PolicyRow(Scope Scope, RowKind Kind, string Area, string Name, string Value, string Source, string Xml)
 {
-    public string Display => $"{Name}\n{(Scope == Scope.Computer ? "Bilgisayar" : "Kullanıcı")}  ·  {Area}  ·  {Value}";
+    public string? SettingPath { get; init; }
+    public string? Denial { get; init; }
+    public string ScopeName => Scope == Scope.Computer ? "Bilgisayar" : "Kullanıcı";
+    public string Display => $"{Name}\n{ScopeName}  ·  {Value}  ·  {(Source.Length > 0 ? Source : "Kaynak GPO belirtilmemiş")}";
     public bool Contains(string text) =>
         new[] { Area, Name, Value, Source, Xml }.Any(value => value.Contains(text, StringComparison.OrdinalIgnoreCase));
 }
@@ -47,21 +50,21 @@ internal sealed record PolicyReport(IReadOnlyList<PolicyRow> Rows, IReadOnlyList
 
     private static void ReadSection(XElement section, Scope scope, List<PolicyRow> rows)
     {
-        var gpos = new Dictionary<Guid, string>();
+        var gpos = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var gpo in section.Elements().Where(node => node.Name.LocalName == "GPO"))
         {
             var name = Value(gpo, "Name");
             if (name.Length == 0) continue;
             if (Identifier(gpo) is { } id) gpos.TryAdd(id, name);
-            var state = (Value(gpo, "Enabled"), Value(gpo, "IsValid"), Value(gpo, "AccessDenied"), Value(gpo, "FilterAllowed")) switch
+            var denial = (Flag(gpo, "Enabled"), Flag(gpo, "IsValid"), Flag(gpo, "AccessDenied"), Flag(gpo, "FilterAllowed")) switch
             {
-                (_, _, "true", _) => "Erişim reddedildi",
-                (_, _, _, "false") => "Filtreye takıldı",
-                ("false", _, _, _) => "Devre dışı",
-                (_, "false", _, _) => "Geçersiz",
-                _ => "Raporda listelendi",
+                (_, _, true, _) => "Erişim reddedildi",
+                (_, _, _, false) => "Filtreye takıldı",
+                (false, _, _, _) => "Devre dışı",
+                (_, false, _, _) => "Geçersiz",
+                _ => null,
             };
-            rows.Add(new PolicyRow(scope, RowKind.Gpo, "Grup İlkesi Nesnesi", name, state, name, gpo.ToString()));
+            rows.Add(new PolicyRow(scope, RowKind.Gpo, "Grup İlkesi Nesnesi", name, denial ?? "Raporda listelendi", name, gpo.ToString()) { Denial = denial });
         }
 
         foreach (var extensionData in section.Elements().Where(node => node.Name.LocalName == "ExtensionData"))
@@ -92,11 +95,15 @@ internal sealed record PolicyReport(IReadOnlyList<PolicyRow> Rows, IReadOnlyList
                     if (source.Length == 0)
                     {
                         var direct = reference is { HasElements: false } ? reference.Value.Trim() : "";
-                        var id = Identifier(reference) ?? (Guid.TryParse(direct, out var guid) ? guid : (Guid?)null);
-                        source = id is { } key ? gpos.GetValueOrDefault(key, "") : direct;
+                        var id = Identifier(reference);
+                        var candidate = id ?? NormalizeIdentifier(direct);
+                        source = gpos.GetValueOrDefault(candidate, id != null || Guid.TryParse(direct, out _) ? "" : direct);
                     }
                     rows.Add(new PolicyRow(scope, RowKind.Setting, area, First(name, node.Name.LocalName),
-                        fields.Length > 0 ? string.Join(" · ", fields) : "Ayrıntıya bak", source, node.ToString()));
+                        fields.Length > 0 ? string.Join(" · ", fields) : "Ayrıntıya bak", source, node.ToString())
+                    {
+                        SettingPath = string.Join("\\", new[] { Attribute(properties, "hive"), First(Value(node, "KeyPath"), Value(node, "KeyName"), Attribute(properties, "key")), First(Value(node, "ValueName"), Attribute(properties, "name")) }.Where(value => value.Length > 0)),
+                    });
                     continue;
                 }
                 foreach (var child in node.Elements().Reverse()) pending.Push(child);
@@ -114,12 +121,17 @@ internal sealed record PolicyReport(IReadOnlyList<PolicyRow> Rows, IReadOnlyList
         return label.Length > 0 && value.Length > 0 ? $"{label} = {value}" : value;
     }
 
-    private static Guid? Identifier(XElement? element) =>
+    private static string? Identifier(XElement? element) =>
         element?.Descendants().Where(node => node.Name.LocalName is "Identifier" or "Id")
-            .Select(node => Guid.TryParse(node.Value.Trim(), out var id) ? (Guid?)id : null)
-            .FirstOrDefault(id => id.HasValue);
+            .Where(node => !node.HasElements)
+            .Select(node => NormalizeIdentifier(node.Value.Trim()))
+            .FirstOrDefault(id => id.Length > 0);
+
+    private static string NormalizeIdentifier(string value) => Guid.TryParse(value, out var guid) ? guid.ToString() : value;
 
     private static XElement? Child(XElement? node, string name) => node?.Elements().FirstOrDefault(child => child.Name.LocalName == name);
+    private static bool? Flag(XElement node, string name) => Value(node, name).ToLowerInvariant() switch
+    { "true" or "1" => true, "false" or "0" => false, _ => null };
     private static string Value(XElement? node, string name) => Child(node, name)?.Value.Trim() ?? "";
     private static string Attribute(XElement? node, string name) => node?.Attributes()
         .FirstOrDefault(attribute => attribute.Name.LocalName.Equals(name, StringComparison.OrdinalIgnoreCase))?.Value.Trim() ?? "";

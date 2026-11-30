@@ -34,10 +34,11 @@ internal sealed class PolicyWindow : Window
     private readonly ListBox rows = new() { DisplayMemberPath = nameof(PolicyRow.Display) };
     private readonly TextBox search = new() { MinWidth = 230 };
     private readonly ComboBox scope = new() { ItemsSource = new[] { "Tüm kapsamlar", "Bilgisayar", "Kullanıcı" }, SelectedIndex = 0, MinWidth = 120 };
-    private readonly ComboBox type = new() { ItemsSource = new[] { "Ayarlar", "GPO’lar" }, SelectedIndex = 0, MinWidth = 85 };
+    private readonly ComboBox type = new() { ItemsSource = new[] { "Etkin ayarlar", "GPO’lar", "Uygulanmayan GPO’lar" }, SelectedIndex = 0, MinWidth = 85 };
     private readonly ComboBox topic = new() { ItemsSource = Topics.Select(topic => topic.Name), SelectedIndex = 0, MinWidth = 135 };
     private readonly Button live;
     private readonly Button open;
+    private readonly Button compare;
     private PolicyReport? report;
 
     public PolicyWindow()
@@ -47,12 +48,22 @@ internal sealed class PolicyWindow : Window
         live = AppUi.Button("Canlı sonucu oku", async (_, _) => await LoadAsync(PolicyReport.CaptureAsync, "Canlı gpresult"), true);
         open = AppUi.Button("XML rapor aç", async (_, _) =>
         {
-            var dialog = new OpenFileDialog { Filter = "RSoP XML raporu (*.xml)|*.xml", CheckFileExists = true };
+            var dialog = ReportPicker("Grup ilkesi raporunu aç");
             if (dialog.ShowDialog(this) == true)
                 await LoadAsync(() => Task.Run(() => PolicyReport.Read(dialog.FileName)), Path.GetFileName(dialog.FileName));
         });
+        compare = AppUi.Button("İki raporu karşılaştır", async (_, _) =>
+        {
+            var before = ReportPicker("Önceki raporu seç");
+            if (before.ShowDialog(this) != true) return;
+            var after = ReportPicker("Sonraki raporu seç");
+            if (after.ShowDialog(this) != true) return;
+            await LoadAsync(() => Task.Run(() => ReportComparison.Compare(PolicyReport.Read(before.FileName), PolicyReport.Read(after.FileName))),
+                $"{Path.GetFileName(before.FileName)} → {Path.GetFileName(after.FileName)}", comparison: true);
+        });
         actions.Children.Add(live);
         actions.Children.Add(open);
+        actions.Children.Add(compare);
         AppUi.Top(root, actions);
 
         var filters = new WrapPanel { Margin = new Thickness(0, 0, 0, 9) };
@@ -88,15 +99,19 @@ internal sealed class PolicyWindow : Window
         rows.SelectionChanged += (_, _) => UpdateDetail();
     }
 
-    private async Task LoadAsync(Func<Task<PolicyReport>> work, string source)
+    private static OpenFileDialog ReportPicker(string title) => new()
+    { Title = title, Filter = "RSoP XML raporu (*.xml)|*.xml", CheckFileExists = true };
+
+    private async Task LoadAsync(Func<Task<PolicyReport>> work, string source, bool comparison = false)
     {
-        live.IsEnabled = open.IsEnabled = false;
+        live.IsEnabled = open.IsEnabled = compare.IsEnabled = false;
         status.Text = "Rapor okunuyor…";
         try
         {
             report = await work();
             scope.SelectedIndex = 0;
-            type.SelectedIndex = report.Rows.Any(row => row.Kind == RowKind.Setting) ? 0 : 1;
+            type.SelectedIndex = comparison || report.Rows.Any(row => row.Kind == RowKind.Setting) ? 0 : 1;
+            type.IsEnabled = !comparison;
             topic.SelectedIndex = 0;
             search.Clear();
             UpdateResults();
@@ -108,18 +123,19 @@ internal sealed class PolicyWindow : Window
         {
             status.Text = $"Rapor açılamadı. {error.Message}";
         }
-        finally { live.IsEnabled = open.IsEnabled = true; }
+        finally { live.IsEnabled = open.IsEnabled = compare.IsEnabled = true; }
     }
 
     private void UpdateResults()
     {
         if (report == null) return;
         var selected = rows.SelectedItem;
-        var kind = type.SelectedIndex == 1 ? RowKind.Gpo : RowKind.Setting;
+        var kind = type.SelectedIndex > 0 ? RowKind.Gpo : RowKind.Setting;
         var target = scope.SelectedIndex switch { 1 => (Scope?)Scope.Computer, 2 => Scope.User, _ => null };
         var terms = kind == RowKind.Setting && topic.SelectedIndex >= 0 ? Topics[topic.SelectedIndex].Terms : [];
         var text = search.Text.Trim();
         var matches = report.Rows.Where(row => row.Kind == kind
+            && (type.SelectedIndex != 2 || row.Denial != null)
             && (target == null || target == row.Scope)
             && (text.Length == 0 || row.Contains(text))
             && (terms.Length == 0 || terms.Any(row.Contains))).ToArray();
